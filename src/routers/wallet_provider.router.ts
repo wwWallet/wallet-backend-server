@@ -86,7 +86,7 @@ walletProviderRouter.post('/wallet-attestation/generate', async (req, res) => {
 			}
 			return res.status(503).send({ error: 'STATUS_UNAVAILABLE' });
 		}
-		const walletInstanceAttestation = await signWalletProviderAttestation(
+		const walletAttestation = await signWalletProviderAttestation(
 			attestationProfile.buildWalletAttestationPayload({
 				key: input.key,
 				clientId: input.clientId,
@@ -98,7 +98,7 @@ walletProviderRouter.post('/wallet-attestation/generate', async (req, res) => {
 			'oauth-client-attestation+jwt',
 		);
 
-		return res.send({ wallet_instance_attestation: walletInstanceAttestation });
+		return res.send({ wallet_attestation: walletAttestation });
 	} catch (err) {
 		log.error({ err }, 'Wallet instance attestation signature generation failed');
 		return res.status(503).send({

@@ -71,7 +71,7 @@ describe('wallet provider public key validation', () => {
 	it.each(routes)('validates keys before signing on %s', async (path) => {
 		const res = await request(path, [publicKey]);
 		expect(res.send).toHaveBeenCalledWith(
-			path === routes[0] ? { key_attestation: 'signed-attestation' } : { wallet_instance_attestation: 'signed-attestation' },
+			path === routes[0] ? { key_attestation: 'signed-attestation' } : { wallet_attestation: 'signed-attestation' },
 		);
 		expect(mocks.sign).toHaveBeenCalledOnce();
 		expect(mocks.allocate).toHaveBeenCalledWith('account', path === routes[0] ? 'ka' : 'wa');
