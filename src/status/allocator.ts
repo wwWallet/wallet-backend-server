@@ -34,5 +34,5 @@ export function isStatusSlotCollision(error: unknown): boolean {
 		return false;
 	}
 	const message = error.driverError.sqlMessage;
-	return typeof message === 'string' && /\bfor key ['`](?:[^'`]+\.)?status_slot['`]\s*$/.test(message);
+	return typeof message === 'string' && /\bfor key ['`](?:[^'`]+\.)?(?:status_slot|status_allocation_position)['`]\s*$/.test(message);
 }

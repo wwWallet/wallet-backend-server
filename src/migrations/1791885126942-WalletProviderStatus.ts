@@ -8,11 +8,13 @@ export class WalletProviderStatus1791885126942 implements MigrationInterface {
 			type VARCHAR(2) NOT NULL,
 			listId VARCHAR(43) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 			idx INT UNSIGNED NOT NULL,
+			allocationPosition INT UNSIGNED NOT NULL,
 			periodStart DATE NOT NULL,
 			shard INT UNSIGNED NOT NULL,
 			maintenanceExp INT UNSIGNED NOT NULL,
 			revoked BOOLEAN NOT NULL DEFAULT FALSE,
 			UNIQUE KEY status_slot (listId, idx),
+			UNIQUE KEY status_allocation_position (listId, allocationPosition),
 			KEY status_account (accountId),
 			KEY status_discovery (type, periodStart, shard)
 		) ENGINE=InnoDB`);

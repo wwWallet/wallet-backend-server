@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ transaction: vi.fn(), repository: { createQuer
 vi.mock('../AppDataSource', () => ({
 	default: { manager: { transaction: mocks.transaction }, getRepository: () => mocks.repository },
 }));
+vi.mock('../../config', () => ({ config: { appSecret: 'synthetic-status-test-secret' } }));
 vi.mock('../logger', () => ({ logger: { child: () => ({ error: vi.fn() }) } }));
 
 import {
@@ -16,7 +17,7 @@ import {
 	WalletProviderStatusListEntryEntity,
 	WalletProviderStatusErr,
 } from './WalletProviderStatus.entity';
-import { STATUS_MAX_SHARD, statusListId, utcWeekStart } from '../status/allocator';
+import { STATUS_CAPACITY, STATUS_MAX_SHARD, statusListId, utcWeekStart } from '../status/allocator';
 import { UserEntity, UserId, WebauthnCredentialEntity } from './user.entity';
 
 const accountId = 'test-account';
@@ -34,17 +35,39 @@ afterEach(() => vi.useRealTimers());
 
 describe('user-backed status allocation and revocation', () => {
 	function setup(user: { isRevoked: boolean } | null) {
+		const entries: { listId: string; idx: number; shard: number; allocationPosition: number }[] = [];
+		let pending = [...entries];
+		const findAccount = vi.fn().mockResolvedValue(user);
+		const findLatest = vi.fn(
+			async ({ where }: { where: { listId: string } }) =>
+				pending.filter((entry) => entry.listId === where.listId).sort((a, b) => b.allocationPosition - a.allocationPosition)[0] ?? null,
+		);
 		const manager = {
-			findOne: vi.fn().mockResolvedValue(user),
-			insert: vi.fn().mockResolvedValue({}),
+			findOne: vi.fn((entity, options) => (entity === UserEntity ? findAccount() : findLatest(options))),
+			insert: vi.fn(async (_entity, entry: (typeof entries)[number]) => {
+				pending.push(entry);
+			}),
 			update: vi.fn().mockResolvedValue({}),
 		};
-		mocks.transaction.mockImplementation(async (_isolation, operation) => operation(manager));
-		return manager;
+		function transaction(commit = true) {
+			return async (_isolation: string, operation: (transactionManager: typeof manager) => Promise<unknown>) => {
+				pending = [...entries];
+				const result = await operation(manager);
+				if (!commit) throw failure('ER_UNKNOWN_ERROR');
+				entries.splice(0, entries.length, ...pending);
+				return result;
+			};
+		}
+		mocks.transaction.mockImplementation(transaction());
+		return { manager, entries, transaction, findLatest, findAccount };
+	}
+
+	function failure(code: string, sqlMessage?: string) {
+		return new QueryFailedError('INSERT', [], Object.assign(new Error(), { code, sqlMessage }));
 	}
 
 	it.each([null, { isRevoked: true }])('rejects allocation for missing/revoked users: %j', async (user) => {
-		const manager = setup(user);
+		const { manager, findLatest } = setup(user);
 		const result = await allocateWalletProviderStatus(accountId, 'wa');
 		expect(result.err && result.val).toBe(WalletProviderStatusErr.WALLET_REVOKED);
 		expect(manager.findOne).toHaveBeenCalledExactlyOnceWith(UserEntity, {
@@ -53,156 +76,116 @@ describe('user-backed status allocation and revocation', () => {
 			loadEagerRelations: false,
 			lock: { mode: 'pessimistic_write' },
 		});
+		expect(findLatest).not.toHaveBeenCalled();
 		expect(manager.insert).not.toHaveBeenCalled();
 		expect(manager.update).not.toHaveBeenCalled();
 	});
 
-	it.each(['wa', 'ka'] as const)('locks an active user and allocates a status entry of type %s', async (type) => {
-		const manager = setup({ isRevoked: false });
+	it.each(['wa', 'ka'] as const)('locks an active user and writes an allocation for %s', async (type) => {
+		const { manager, findLatest } = setup({ isRevoked: false });
+		const periodStart = utcWeekStart(new Date());
 		const result = await allocateWalletProviderStatus(accountId, type);
-		expect(result.ok).toBe(true);
-		expect(manager.insert).toHaveBeenCalledWith(WalletProviderStatusListEntryEntity, expect.objectContaining({ accountId, type }));
-		expect(mocks.repository.findOne).toHaveBeenCalledWith(
-			expect.objectContaining({ where: { type, periodStart: utcWeekStart(new Date()) } }),
+		if (!result.ok) throw new Error('Expected allocation');
+		expect(manager.insert).toHaveBeenCalledWith(
+			WalletProviderStatusListEntryEntity,
+			expect.objectContaining({ accountId, type, periodStart, allocationPosition: 0, idx: result.val.idx, listId: result.val.listId }),
 		);
-		expect(manager.findOne.mock.calls[0][0]).toBe(UserEntity);
-	});
-
-	function failure(code = 'ER_DUP_ENTRY', key = 'status_slot') {
-		return new QueryFailedError(
-			'INSERT',
-			[],
-			Object.assign(new Error(), {
-				code,
-				sqlMessage: `Duplicate entry 'value' for key '${key}'`,
-			}),
-		);
-	}
-
-	it('advances after five collisions and starts the next request at the cached committed shard', async () => {
-		const manager = setup({ isRevoked: false });
-		mocks.repository.findOne.mockResolvedValue({ shard: 100 });
-		for (let i = 0; i < 5; i++) manager.insert.mockRejectedValueOnce(failure());
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
-		expect(manager.insert).toHaveBeenCalledTimes(6);
-		expect(manager.insert.mock.calls.map((call) => call[1].shard)).toEqual([100, 100, 100, 100, 100, 101]);
-		expect(manager.findOne).toHaveBeenCalledTimes(1);
-		expect(manager.update).not.toHaveBeenCalled();
-		await allocateWalletProviderStatus(accountId, 'wa');
-		expect(manager.insert.mock.lastCall?.[1].shard).toBe(101);
-		expect(mocks.repository.findOne).toHaveBeenCalledTimes(1);
-	});
-
-	it('can allocate on the fiftieth insertion attempt', async () => {
-		const manager = setup({ isRevoked: false });
-		for (let i = 0; i < 49; i++) manager.insert.mockRejectedValueOnce(failure());
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
-		expect(manager.insert).toHaveBeenCalledTimes(50);
-		expect(manager.insert.mock.lastCall?.[1].shard).toBe(9);
-		expect(mocks.repository.findOne).toHaveBeenCalledTimes(1);
-	});
-
-	it('bounds collision work to fifty inserts and rolls back as BUSY', async () => {
-		const manager = setup({ isRevoked: false });
-		manager.insert.mockRejectedValue(failure());
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.BUSY);
-		expect(manager.insert).toHaveBeenCalledTimes(50);
-		expect(new Set(manager.insert.mock.calls.map((call) => call[1].shard))).toEqual(new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]));
-		expect(mocks.transaction).toHaveBeenCalledTimes(1);
-		await expect(mocks.transaction.mock.results[0].value).rejects.toMatchObject({ val: WalletProviderStatusErr.BUSY });
-	});
-
-	it('refreshes a stale shard after collision exhaustion and retries on a newer shard', async () => {
-		const manager = setup({ isRevoked: false });
-		mocks.repository.findOne.mockResolvedValueOnce({ shard: 0 }).mockResolvedValueOnce({ shard: 100 });
-		for (let i = 0; i < 50; i++) manager.insert.mockRejectedValueOnce(failure());
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
-		expect(manager.insert).toHaveBeenCalledTimes(51);
-		expect(manager.insert.mock.lastCall?.[1].shard).toBe(100);
-		expect(mocks.repository.findOne).toHaveBeenCalledTimes(2);
-	});
-
-	it('returns DB_ERR if discovery refresh fails after collision exhaustion', async () => {
-		const manager = setup({ isRevoked: false });
-		mocks.repository.findOne.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('database unavailable'));
-		manager.insert.mockRejectedValue(failure());
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.DB_ERR);
-		expect(manager.insert).toHaveBeenCalledTimes(50);
-	});
-
-	it('bounds collision work after refreshing to another busy shard', async () => {
-		const manager = setup({ isRevoked: false });
-		mocks.repository.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ shard: 100 });
-		manager.insert.mockRejectedValue(failure());
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.BUSY);
-		expect(manager.insert).toHaveBeenCalledTimes(100);
-		expect(mocks.repository.findOne).toHaveBeenCalledTimes(2);
-	});
-
-	it('does not cache a shard advance from a failed commit', async () => {
-		const manager = setup({ isRevoked: false });
-		for (let i = 0; i < 5; i++) manager.insert.mockRejectedValueOnce(failure());
-		mocks.transaction.mockImplementationOnce(async (_isolation, operation) => {
-			await operation(manager);
-			throw failure('ER_UNKNOWN_ERROR');
+		expect(manager.findOne.mock.invocationCallOrder[0]).toBeLessThan(findLatest.mock.invocationCallOrder[0]);
+		expect(findLatest).toHaveBeenCalledWith({
+			select: { allocationPosition: true },
+			where: { listId: result.val.listId },
+			order: { allocationPosition: 'DESC' },
 		});
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.DB_ERR);
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
-		expect(manager.insert.mock.lastCall?.[1].shard).toBe(0);
+		expect(result.val).not.toHaveProperty('allocationPosition');
+		expect(result.val.listId).toBe(statusListId(type, periodStart, 0));
 	});
 
-	it('does not treat another unique constraint as a slot collision', async () => {
-		const manager = setup({ isRevoked: false });
-		manager.insert.mockRejectedValue(failure('ER_DUP_ENTRY', 'PRIMARY'));
+	it('gives the next account a distinct index in the same list', async () => {
+		setup({ isRevoked: false });
+		const first = await allocateWalletProviderStatus(accountId, 'wa');
+		const second = await allocateWalletProviderStatus('another-account', 'wa');
+		if (!first.ok || !second.ok) throw new Error('Expected allocations');
+		expect(second.val.listId).toBe(first.val.listId);
+		expect(second.val.idx).not.toBe(first.val.idx);
+	});
+
+	it('starts at the discovered shard and caches a committed rollover when the shard fills', async () => {
+		const { manager, findLatest } = setup({ isRevoked: false });
+		mocks.repository.findOne.mockResolvedValue({ shard: 8 });
+		findLatest.mockResolvedValueOnce({ listId, idx: 0, shard: 8, allocationPosition: STATUS_CAPACITY - 1 });
+		expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
+		expect((await allocateWalletProviderStatus('another-account', 'wa')).ok).toBe(true);
+		expect(manager.insert.mock.calls.map((call) => call[1].shard)).toEqual([9, 9]);
+		expect(findLatest).toHaveBeenCalledTimes(3);
+		expect(mocks.repository.findOne).toHaveBeenCalledTimes(1);
+	});
+
+	it('returns BUSY when the final shard is exhausted', async () => {
+		const { manager, findLatest } = setup({ isRevoked: false });
+		mocks.repository.findOne.mockResolvedValue({ shard: STATUS_MAX_SHARD });
+		findLatest.mockResolvedValue({ listId, idx: 0, shard: STATUS_MAX_SHARD, allocationPosition: STATUS_CAPACITY - 1 });
+		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.BUSY);
+		expect(manager.insert).not.toHaveBeenCalled();
+	});
+
+	it('reuses the same permutation position after a failed transaction', async () => {
+		const { manager, transaction } = setup({ isRevoked: false });
+		mocks.transaction.mockImplementationOnce(transaction(false));
 		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.DB_ERR);
-		expect(manager.insert).toHaveBeenCalledTimes(1);
+		expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
+		expect(manager.insert.mock.calls[0][1].idx).toBe(manager.insert.mock.calls[1][1].idx);
+	});
+
+	it.each(['status_slot', 'status_allocation_position'])('retries a %s collision using the latest committed position', async (key) => {
+		const { manager, entries } = setup({ isRevoked: false });
+		manager.insert.mockImplementationOnce(async (_entity, entry) => {
+			entries.push(entry);
+			throw failure('ER_DUP_ENTRY', `Duplicate entry 'value' for key '${key}'`);
+		});
+		expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
+		expect(mocks.transaction).toHaveBeenCalledTimes(2);
+		expect(entries[0].listId).toBe(entries[1].listId);
+		expect(entries[0].idx).not.toBe(entries[1].idx);
+		expect(entries.map((entry) => entry.allocationPosition)).toEqual([0, 1]);
+	});
+
+	it('does not retry unrelated duplicate keys', async () => {
+		const { manager } = setup({ isRevoked: false });
+		manager.insert.mockRejectedValueOnce(failure('ER_DUP_ENTRY', "Duplicate entry 'value' for key 'PRIMARY'"));
+		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.DB_ERR);
+		expect(mocks.transaction).toHaveBeenCalledTimes(1);
 	});
 
 	it('bounds deadlock and timeout retries to five whole transactions', async () => {
-		const manager = setup({ isRevoked: false });
-		manager.insert.mockRejectedValue(failure('ER_LOCK_WAIT_TIMEOUT'));
+		const { findLatest } = setup({ isRevoked: false });
+		findLatest.mockRejectedValue(failure('ER_LOCK_WAIT_TIMEOUT'));
 		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.DB_ERR);
 		expect(mocks.transaction).toHaveBeenCalledTimes(5);
-		expect(mocks.repository.findOne).toHaveBeenCalledTimes(1);
 	});
 
-	it('returns BUSY rather than overflowing the shard column', async () => {
-		const manager = setup({ isRevoked: false });
-		mocks.repository.findOne.mockResolvedValue({ shard: STATUS_MAX_SHARD });
-		manager.insert.mockRejectedValue(failure());
-		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.BUSY);
-		expect(manager.insert).toHaveBeenCalledTimes(5);
-	});
-
-	it('reuses discovery and rechecks revocation after a deadlock', async () => {
-		const manager = setup({ isRevoked: false });
-		manager.insert.mockRejectedValueOnce(failure('ER_LOCK_DEADLOCK'));
-		manager.findOne.mockResolvedValueOnce({ isRevoked: false }).mockResolvedValueOnce({ isRevoked: true });
+	it('rechecks revocation after a deadlock', async () => {
+		const { manager, findLatest, findAccount } = setup({ isRevoked: false });
+		findLatest.mockRejectedValueOnce(failure('ER_LOCK_DEADLOCK'));
+		findAccount.mockResolvedValueOnce({ isRevoked: false }).mockResolvedValueOnce({ isRevoked: true });
 		expect((await allocateWalletProviderStatus(accountId, 'wa')).val).toBe(WalletProviderStatusErr.WALLET_REVOKED);
-		expect(mocks.repository.findOne).toHaveBeenCalledTimes(1);
-		expect(manager.findOne).toHaveBeenCalledTimes(2);
-		expect(manager.insert).toHaveBeenCalledTimes(1);
+		expect(findAccount).toHaveBeenCalledTimes(2);
+		expect(manager.insert).not.toHaveBeenCalled();
 	});
 
 	it('keeps the captured period when a transaction retry crosses Monday', async () => {
-		const manager = setup({ isRevoked: false });
-		vi.useFakeTimers({ toFake: ['Date'] });
+		const { manager } = setup({ isRevoked: false });
 		vi.setSystemTime(new Date('2026-11-08T23:59:59Z'));
 		const before = utcWeekStart(new Date());
 		manager.insert.mockImplementationOnce(async () => {
 			vi.setSystemTime(new Date('2026-11-09T00:00:01Z'));
 			throw failure('ER_LOCK_DEADLOCK');
 		});
-		try {
-			expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
-			expect(manager.insert.mock.calls.every((call) => call[1].periodStart === before)).toBe(true);
-		} finally {
-			vi.useRealTimers();
-		}
+		expect((await allocateWalletProviderStatus(accountId, 'wa')).ok).toBe(true);
+		expect(manager.insert.mock.calls.every((call) => call[1].periodStart === before)).toBe(true);
 	});
 
 	it.each([null, { isRevoked: false }])('revokes existing entries even if the user is missing: %j', async (user) => {
-		const manager = setup(user);
+		const { manager } = setup(user);
 		const result = await revokeWalletProviderStatusesForAccount(accountId);
 		expect(result.ok).toBe(true);
 		expect(manager.update.mock.calls).toEqual([

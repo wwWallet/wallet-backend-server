@@ -1,11 +1,11 @@
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHmac, randomInt, randomUUID } from 'node:crypto';
+import { config } from '../../config';
+import { ShardCache } from '../status/ShardCache';
+import { StatusListPermutationCache } from '../status/StatusListPermutationCache';
 import { encodeStatusList } from '../services/StatusListService';
 import type { EncodedStatusList } from '../services/StatusListService';
-import { ShardCache } from '../status/ShardCache';
 import {
 	STATUS_CAPACITY,
-	STATUS_COLLISION_LIMIT,
-	STATUS_INSERT_LIMIT,
 	STATUS_MAX_SHARD,
 	isStatusSlotCollision,
 	isSupportedStatusListId,
@@ -41,6 +41,7 @@ export enum WalletProviderStatusErr {
 
 @Entity({ name: 'wallet_provider_status_list_entry' })
 @Index('status_slot', ['listId', 'idx'], { unique: true })
+@Index('status_allocation_position', ['listId', 'allocationPosition'], { unique: true })
 @Index('status_account', ['accountId'])
 @Index('status_discovery', ['type', 'periodStart', 'shard'])
 export class WalletProviderStatusListEntryEntity {
@@ -66,6 +67,9 @@ export class WalletProviderStatusListEntryEntity {
 	idx!: number;
 
 	@Column({ type: 'int', unsigned: true })
+	allocationPosition!: number;
+
+	@Column({ type: 'int', unsigned: true })
 	maintenanceExp!: number;
 
 	@Column({ type: 'boolean', default: false })
@@ -83,15 +87,19 @@ const shardCache = new ShardCache(async (type, periodStart) => {
 	});
 	return latest?.shard ?? 0;
 });
+const permutations = new StatusListPermutationCache(STATUS_CAPACITY, 4);
+const MAX_SHARDS_PER_ATTEMPT = 10;
+const MAX_ATTEMPTS = 5;
+const RETRYABLE_TRANSACTION_ERRORS = ['ER_CHECKREAD', 'ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'];
 
 /** Account-wide revocation group; entries and slots are never recycled. */
 async function runStatusTransaction<T>(
 	operation: (manager: EntityManager) => Promise<Result<T, WalletProviderStatusErr>>,
-	beforeAttempt?: () => Promise<void>,
+	allocation?: { discoverShard: () => Promise<void> },
 ): Promise<Result<T, WalletProviderStatusErr>> {
-	for (let attempt = 0; ; attempt++) {
+	for (let attempt = 1; ; attempt++) {
 		try {
-			await beforeAttempt?.();
+			await allocation?.discoverShard();
 			// Reads use current committed state; row locks serialize allocation and revocation.
 			return await AppDataSource.manager.transaction('READ COMMITTED', async (manager) => {
 				const result = await operation(manager);
@@ -105,24 +113,31 @@ async function runStatusTransaction<T>(
 				return error;
 			}
 			const code = error instanceof QueryFailedError ? error.driverError.code : undefined;
-			// Retry the whole rolled-back transaction, never an individual write.
-			if (attempt >= 4 || !['ER_CHECKREAD', 'ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(code)) {
-				log.error({ code }, 'Database error during status transaction');
-				return Err(WalletProviderStatusErr.DB_ERR);
+			const slotCollision = allocation !== undefined && isStatusSlotCollision(error);
+			const retryable = slotCollision || RETRYABLE_TRANSACTION_ERRORS.includes(code);
+
+			if (retryable && attempt < MAX_ATTEMPTS) {
+				// Back off before rerunning the whole transaction.
+				await new Promise((resolve) => setTimeout(resolve, 10 * attempt + randomInt(20)));
+				continue;
 			}
-			await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1) + randomInt(20)));
+
+			if (slotCollision) {
+				return Err(WalletProviderStatusErr.BUSY);
+			}
+			log.error({ code }, 'Database error during status transaction');
+			return Err(WalletProviderStatusErr.DB_ERR);
 		}
 	}
 }
 
-async function lockUserAndCheckStatusRevocation(manager: EntityManager, accountId: string): Promise<boolean> {
-	const user = await manager.findOne(UserEntity, {
+function lockStatusAccount(manager: EntityManager, accountId: string): Promise<UserEntity | null> {
+	return manager.findOne(UserEntity, {
 		select: { uuid: true, isRevoked: true },
 		where: { uuid: UserId.fromId(accountId) },
 		loadEagerRelations: false,
 		lock: { mode: 'pessimistic_write' },
 	});
-	return !user || user.isRevoked;
 }
 
 export async function allocateWalletProviderStatus(
@@ -130,65 +145,74 @@ export async function allocateWalletProviderStatus(
 	type: StatusType,
 ): Promise<Result<WalletProviderStatusReference, WalletProviderStatusErr>> {
 	const periodStart = utcWeekStart(new Date());
-	let shard = 0;
-	let lastAttemptedShard = 0;
-	const allocate = () =>
-		runStatusTransaction(
-			async (manager) => {
-				if (await lockUserAndCheckStatusRevocation(manager, accountId)) {
-					return Err(WalletProviderStatusErr.WALLET_REVOKED);
-				}
-				for (let attempt = 0; attempt < STATUS_INSERT_LIMIT; attempt++) {
-					lastAttemptedShard = shard;
-					const listId = statusListId(type, periodStart, shard);
-					const idx = randomInt(STATUS_CAPACITY);
-					const id = randomUUID();
-					const maintenanceExpiresAt = Math.floor(Date.now() / 1000) + STATUS_MAINTENANCE_SECONDS;
-					try {
-						await manager.insert(WalletProviderStatusListEntryEntity, {
-							id,
-							accountId,
-							type,
-							listId,
-							idx,
-							maintenanceExp: maintenanceExpiresAt,
-							periodStart,
-							shard,
-						});
-						return Ok({ id, idx, listId, maintenanceExpiresAt });
-					} catch (error) {
-						if (!isStatusSlotCollision(error)) {
-							throw error;
-						}
-						if ((attempt + 1) % STATUS_COLLISION_LIMIT === 0) {
-							if (shard === STATUS_MAX_SHARD) {
-								return Err(WalletProviderStatusErr.BUSY);
-							}
-							shard++;
-						}
-					}
-				}
-				return Err(WalletProviderStatusErr.BUSY);
-			},
-			async () => {
-				shard = await shardCache.get(type, periodStart);
-			},
-		);
-	let result = await allocate();
-	if (result.err && result.val === WalletProviderStatusErr.BUSY) {
-		// Another process may have advanced further. Refresh once, outside the rolled-back transaction.
-		try {
-			const latest = await shardCache.get(type, periodStart, true);
-			if (latest > lastAttemptedShard) {
-				result = await allocate();
+	let committedShard = 0;
+	let startingShard = 0;
+	let refreshShard = false;
+	const result = await runStatusTransaction(
+		async (manager) => {
+			const account = await lockStatusAccount(manager, accountId);
+			if (!account || account.isRevoked) {
+				return Err(WalletProviderStatusErr.WALLET_REVOKED);
 			}
+
+			let shard = startingShard;
+			for (let examined = 0; examined < MAX_SHARDS_PER_ATTEMPT; examined++, shard++) {
+				const listId = statusListId(type, periodStart, shard);
+				const latest = await manager.findOne(WalletProviderStatusListEntryEntity, {
+					select: { allocationPosition: true },
+					where: { listId },
+					order: { allocationPosition: 'DESC' },
+				});
+				const allocationPosition = (latest?.allocationPosition ?? -1) + 1;
+				if (allocationPosition >= STATUS_CAPACITY) {
+					if (shard === STATUS_MAX_SHARD) return Err(WalletProviderStatusErr.BUSY);
+					continue;
+				}
+
+				const shuffledIndices = await permutations.get(listId, () =>
+					createHmac('sha256', config.appSecret).update(`wallet-provider-status:seed:${listId}`).digest(),
+				);
+				const reference = {
+					id: randomUUID(),
+					idx: shuffledIndices[allocationPosition],
+					listId,
+					maintenanceExpiresAt: Math.floor(Date.now() / 1000) + STATUS_MAINTENANCE_SECONDS,
+				};
+				await manager.insert(WalletProviderStatusListEntryEntity, {
+					id: reference.id,
+					idx: reference.idx,
+					allocationPosition,
+					listId,
+					maintenanceExp: reference.maintenanceExpiresAt,
+					accountId,
+					type,
+					periodStart,
+					shard,
+				});
+				committedShard = shard;
+				return Ok(reference);
+			}
+
+			// A process may have missed many rollovers. The next attempt starts from
+			// committed discovery instead of scanning arbitrarily many full lists.
+			refreshShard = true;
+			return Err(WalletProviderStatusErr.BUSY);
+		},
+		{
+			discoverShard: async () => {
+				startingShard = await shardCache.get(type, periodStart);
+			},
+		},
+	);
+	if (result.ok) {
+		shardCache.remember(type, periodStart, committedShard);
+	} else if (refreshShard) {
+		try {
+			await shardCache.get(type, periodStart, true);
 		} catch (error) {
 			log.error({ code: error instanceof QueryFailedError ? error.driverError.code : undefined }, 'Database error refreshing status shard');
 			return Err(WalletProviderStatusErr.DB_ERR);
 		}
-	}
-	if (result.ok) {
-		shardCache.remember(type, periodStart, shard);
 	}
 	return result;
 }
@@ -202,7 +226,7 @@ export async function revokeWalletProviderStatusesForAccount(accountId: string):
 
 /** Use the caller's transaction so deletion and revocation commit or roll back together. */
 export async function revokeWalletProviderStatusesForAccountInTransaction(manager: EntityManager, accountId: string): Promise<void> {
-	await lockUserAndCheckStatusRevocation(manager, accountId);
+	await lockStatusAccount(manager, accountId);
 	await manager.update(UserEntity, { uuid: UserId.fromId(accountId) }, { isRevoked: true });
 	await manager.update(WalletProviderStatusListEntryEntity, { accountId }, { revoked: true });
 }
