@@ -1,3 +1,4 @@
+import { parseKeyAttestationRequest, parseWalletAttestationRequest, walletAttestationRequestSchema } from '../AttestationRequestValidation';
 import { buildWalletAttestationPayload } from '../WalletAttestationService';
 import { buildKeyAttestationPayload } from '../KeyAttestationService';
 import type { Oid4vciKeyAttestationClaims, WalletAttestationOptions, WalletProviderAttestationProfile } from './types';
@@ -41,8 +42,14 @@ function requireUrl(value: string | undefined): void {
 	if (value !== undefined) new URL(value);
 }
 
+const weBuildWalletAttestationRequestSchema = walletAttestationRequestSchema.extend({
+	openid4vci: walletAttestationRequestSchema.shape.openid4vci.required({ authorization_server: true }),
+});
+
 export const WeBuildProfile: WalletProviderAttestationProfile = {
 	id: 'WEBUILD',
+	parseKeyAttestationRequest,
+	parseWalletAttestationRequest: (body) => parseWalletAttestationRequest(body, weBuildWalletAttestationRequestSchema),
 	buildKeyAttestationPayload: ({ keys, nonce, issuer, claims, keyStorageStatus }) => {
 		const status = requireStatus(keyStorageStatus ?? claims?.key_storage_status, 'key_storage_status');
 		const options: WeBuildKeyAttestationOptions = {

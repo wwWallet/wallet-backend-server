@@ -16,8 +16,7 @@ import {
 } from '../services/WalletProviderService';
 import { logger } from '../logger';
 import { loadWalletProviderAttestationProfile } from '../services/walletProviderAttestation';
-import { AttestationRequestValidationError, parseKeyAttestationRequest } from '../services/KeyAttestationService';
-import { parseWalletAttestationRequest } from '../services/WalletAttestationService';
+import { AttestationRequestValidationError } from '../services/AttestationRequestValidation';
 
 const log = logger.child({ module: 'WalletProviderRouter' });
 
@@ -30,9 +29,9 @@ walletProviderRouter.post('/key-attestation/generate', async (req, res) => {
 		return res.status(401).send();
 	}
 
-	let input: ReturnType<typeof parseKeyAttestationRequest>;
+	let input: ReturnType<typeof attestationProfile.parseKeyAttestationRequest>;
 	try {
-		input = parseKeyAttestationRequest(req.body);
+		input = attestationProfile.parseKeyAttestationRequest(req.body);
 	} catch (err) {
 		if (!(err instanceof AttestationRequestValidationError)) throw err;
 		return res.status(400).send(err.response);
@@ -70,9 +69,9 @@ walletProviderRouter.post('/wallet-attestation/generate', async (req, res) => {
 		return res.status(401).send();
 	}
 
-	let input: ReturnType<typeof parseWalletAttestationRequest>;
+	let input: ReturnType<typeof attestationProfile.parseWalletAttestationRequest>;
 	try {
-		input = parseWalletAttestationRequest(req.body);
+		input = attestationProfile.parseWalletAttestationRequest(req.body);
 	} catch (err) {
 		if (!(err instanceof AttestationRequestValidationError)) throw err;
 		return res.status(400).send(err.response);

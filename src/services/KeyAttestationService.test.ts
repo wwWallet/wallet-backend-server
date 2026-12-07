@@ -3,14 +3,13 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 const log = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock('../logger', () => ({ logger: { child: () => log } }));
-import {
-	AttestationRequestValidationError,
-	buildKeyAttestationPayload,
-	parseKeyAttestationRequest,
-	validatePublicAttestationKey,
-} from './KeyAttestationService';
+import { AttestationRequestValidationError, validatePublicAttestationKey } from './AttestationRequestValidation';
+import { buildKeyAttestationPayload } from './KeyAttestationService';
+import { OpenID4VCIProfile } from './walletProviderAttestation/OpenID4VCIProfile';
 import type { AttackPotentialResistance, KeyAttestationOptions } from './walletProviderAttestation/types';
 import type { WeBuildKeyAttestationOptions } from './walletProviderAttestation/WeBuildProfile';
+
+const { parseKeyAttestationRequest } = OpenID4VCIProfile;
 
 const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const publicKey = ec.publicKey.export({ format: 'jwk' });

@@ -32,6 +32,8 @@ export interface KeyAttestationInput {
 
 export interface WalletProviderAttestationProfile {
 	readonly id: WalletProviderAttestationProfileId;
+	parseKeyAttestationRequest(body: unknown): { keys: JWK[]; nonce: string };
+	parseWalletAttestationRequest(body: unknown): { key: JWK; clientId: string; authorizationServer?: string };
 	buildKeyAttestationPayload(input: KeyAttestationInput): JWTPayload;
 	buildWalletAttestationPayload(input: WalletAttestationInput): JWTPayload;
 	getCertificationPage(): string | undefined;

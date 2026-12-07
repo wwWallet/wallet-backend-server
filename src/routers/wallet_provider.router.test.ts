@@ -35,7 +35,12 @@ vi.mock('../services/WalletProviderService', () => ({
 const publicKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' });
 const routes = ['/key-attestation/generate', '/wallet-attestation/generate'];
 
-async function request(path: string, jwks: unknown, authenticated = true) {
+async function request(
+	path: string,
+	jwks: unknown,
+	authenticated = true,
+	openid4vci: Record<string, string> = { nonce: 'nonce', client_id: 'client', authorization_server: 'https://as.example' },
+) {
 	const { walletProviderRouter } = await import('./wallet_provider.router');
 	const route = walletProviderRouter.stack.find((layer) => layer.route?.path === path)?.route;
 	if (!route || route.stack.length === 0) {
@@ -44,7 +49,7 @@ async function request(path: string, jwks: unknown, authenticated = true) {
 	const res = { status: vi.fn().mockReturnThis(), send: vi.fn().mockReturnThis() };
 	const req = {
 		user: authenticated ? { id: { id: 'account' } } : undefined,
-		body: { jwks, openid4vci: { nonce: 'nonce', client_id: 'client', authorization_server: 'https://as.example' } },
+		body: { jwks, openid4vci },
 	};
 	const next = vi.fn();
 	// Invoke the authenticated handler with the request/response fields exercised by these tests.
@@ -99,6 +104,15 @@ describe('wallet provider public key validation', () => {
 });
 
 describe('WEBUILD lifecycle payloads', () => {
+	it('rejects WIA requests with no authorization server before allocating status', async () => {
+		mocks.profile = 'WEBUILD';
+		const res = await request(routes[1], [publicKey], true, { client_id: 'client' });
+		expect(res.status).toHaveBeenCalledWith(400);
+		expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ error: 'INVALID_OPENID4VCI_AUTHORIZATION_SERVER' }));
+		expect(mocks.allocate).not.toHaveBeenCalled();
+		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+
 	it.each(routes)('generates complete WEBUILD claims on %s', async (path) => {
 		mocks.profile = 'WEBUILD';
 		const res = await request(path, [publicKey]);

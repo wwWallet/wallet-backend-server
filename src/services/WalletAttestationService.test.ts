@@ -1,6 +1,10 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { buildWalletAttestationPayload, parseWalletAttestationRequest } from './WalletAttestationService';
+import { buildWalletAttestationPayload } from './WalletAttestationService';
+import { OpenID4VCIProfile } from './walletProviderAttestation/OpenID4VCIProfile';
+import { WeBuildProfile } from './walletProviderAttestation/WeBuildProfile';
+
+const { parseWalletAttestationRequest } = WeBuildProfile;
 import type { WeBuildWalletInstanceAttestationOptions } from './walletProviderAttestation/WeBuildProfile';
 
 const key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' });
@@ -52,6 +56,12 @@ describe('parseWalletAttestationRequest', () => {
 	it('requires client and authorization server identifiers', () => {
 		expect(() => parseWalletAttestationRequest({ jwks: [key] })).toThrow('client_id');
 		expect(() => parseWalletAttestationRequest({ jwks: [key], openid4vci: { client_id: 'client' } })).toThrow('authorization_server');
+	});
+	it('accepts a WIA request without an authorization server under OPENID4VCI', () => {
+		expect(OpenID4VCIProfile.parseWalletAttestationRequest({ jwks: [key], openid4vci: { client_id: 'client' } })).toEqual({
+			key,
+			clientId: 'client',
+		});
 	});
 	it('returns validated wallet request fields', () => {
 		expect(

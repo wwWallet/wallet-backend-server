@@ -1,9 +1,12 @@
+import { parseKeyAttestationRequest, parseWalletAttestationRequest, walletAttestationRequestSchema } from '../AttestationRequestValidation';
 import { buildWalletAttestationPayload } from '../WalletAttestationService';
 import { buildKeyAttestationPayload } from '../KeyAttestationService';
 import type { WalletProviderAttestationProfile } from './types';
 
 export const OpenID4VCIProfile: WalletProviderAttestationProfile = {
 	id: 'OPENID4VCI',
+	parseKeyAttestationRequest,
+	parseWalletAttestationRequest: (body) => parseWalletAttestationRequest(body, walletAttestationRequestSchema),
 	buildKeyAttestationPayload: ({ keys, nonce, claims, keyStorageStatus }) =>
 		buildKeyAttestationPayload(keys, nonce, {
 			...claims,
