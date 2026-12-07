@@ -63,10 +63,19 @@ describe('parseWalletAttestationRequest', () => {
 			clientId: 'client',
 		});
 	});
-	it('returns validated wallet request fields', () => {
+	it('rejects a P-384 confirmation key', () => {
+		const publicKey = generateKeyPairSync('ec', { namedCurve: 'P-384' }).publicKey.export({ format: 'jwk' });
+		expect(() =>
+			parseWalletAttestationRequest({
+				jwks: [publicKey],
+				openid4vci: { client_id: 'client', authorization_server: 'https://as.example' },
+			}),
+		).toThrow();
+	});
+	it('returns validated wallet request fields and omits JWK metadata', () => {
 		expect(
 			parseWalletAttestationRequest({
-				jwks: [key],
+				jwks: [{ ...key, alg: 'ES256', ext: false }],
 				openid4vci: {
 					client_id: 'client',
 					authorization_server: 'https://as.example',

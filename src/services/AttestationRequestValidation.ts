@@ -5,100 +5,27 @@ import { logger } from '../logger';
 
 const log = logger.child({ module: 'AttestationRequestValidation' });
 
-const privateMembers = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'];
-const curves: Record<string, { bytes: number; alg: string }> = {
-	'P-256': { bytes: 32, alg: 'ES256' },
-	'P-384': { bytes: 48, alg: 'ES384' },
-	'P-521': { bytes: 66, alg: 'ES512' },
-	secp256k1: { bytes: 32, alg: 'ES256K' },
-};
+const publicP256JwkSchema = z.object({
+	kty: z.literal('EC'),
+	crv: z.literal('P-256'),
+	x: z.string().length(43),
+	y: z.string().length(43),
+	d: z.never({ invalid_type_error: 'Private key material is forbidden' }).optional(),
+});
 
-function decode(value: unknown): Buffer {
-	if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) {
-		throw new Error('Invalid public JWK encoding');
-	}
-	const bytes = Buffer.from(value, 'base64url');
-	if (bytes.toString('base64url') !== value) {
-		throw new Error('Invalid public JWK encoding');
-	}
-	return bytes;
-}
-
-/** Validate public signing-key material, not possession, origin or storage assurance. */
+/** Validate and sanitize public signing-key material for an attestation. */
 export function validatePublicAttestationKey(value: unknown): JWK {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) {
-		throw new Error('Expected a public JWK');
+	const parsed = publicP256JwkSchema.safeParse(value);
+	if (!parsed.success) {
+		const privateKeyIssue = parsed.error.issues.find((issue) => issue.path[0] === 'd');
+		throw new Error(privateKeyIssue?.message ?? 'Expected a P-256 public signing JWK');
 	}
-	const jwk = value as JWK;
-	if (privateMembers.some((member) => Object.prototype.hasOwnProperty.call(jwk, member))) {
-		throw new Error('Private or symmetric key material is forbidden');
+	try {
+		return createPublicKey({ key: parsed.data, format: 'jwk' }).export({ format: 'jwk' });
+	} catch {
+		throw new Error('Invalid public JWK material');
 	}
-	if (jwk.ext !== undefined && typeof jwk.ext !== 'boolean') {
-		throw new Error('Invalid JWK ext');
-	}
-	if (jwk.use !== undefined && typeof jwk.use !== 'string') {
-		throw new Error('Invalid JWK use');
-	}
-	if (jwk.use !== undefined && jwk.use !== 'sig') {
-		log.warn('Expected signing use in JWK use; ignoring advisory metadata');
-	}
-	if (jwk.key_ops !== undefined && (!Array.isArray(jwk.key_ops) || jwk.key_ops.length !== 1 || jwk.key_ops[0] !== 'verify')) {
-		log.warn('Expected public signature verification operations in JWK key_ops');
-	}
-	let publicJwk: JWK;
-	let algorithms: string[];
-	if (jwk.kty === 'EC') {
-		const curve = typeof jwk.crv === 'string' && Object.prototype.hasOwnProperty.call(curves, jwk.crv) ? curves[jwk.crv] : undefined;
-		if (!curve || decode(jwk.x).length !== curve.bytes || decode(jwk.y).length !== curve.bytes) {
-			throw new Error('Invalid or unsupported EC key');
-		}
-		publicJwk = { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y };
-		algorithms = [curve.alg];
-	} else if (jwk.kty === 'RSA') {
-		const modulus = decode(jwk.n);
-		const exponent = decode(jwk.e);
-		if (modulus.length > 1024 || exponent.length > 4) {
-			log.warn('RSA key exceeds the usual modulus or exponent size');
-		}
-		if (
-			modulus[0] === 0 ||
-			exponent[0] === 0 ||
-			!(modulus[modulus.length - 1] & 1) ||
-			!(exponent[exponent.length - 1] & 1) ||
-			(exponent.length === 1 && exponent[0] < 3)
-		) {
-			throw new Error('Invalid RSA public key');
-		}
-		publicJwk = { kty: jwk.kty, n: jwk.n, e: jwk.e };
-		algorithms = ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512'];
-	} else if (jwk.kty === 'OKP' && (jwk.crv === 'Ed25519' || jwk.crv === 'Ed448')) {
-		if (decode(jwk.x).length !== (jwk.crv === 'Ed25519' ? 32 : 57)) {
-			throw new Error('Invalid Edwards public key');
-		}
-		publicJwk = { kty: jwk.kty, crv: jwk.crv, x: jwk.x };
-		algorithms = ['EdDSA'];
-	} else {
-		throw new Error('Unsupported public signing key');
-	}
-	if (jwk.alg !== undefined && (typeof jwk.alg !== 'string' || !/^[\x20-\x7e]+$/.test(jwk.alg))) {
-		throw new Error('Invalid JWK algorithm');
-	}
-	const compatibleAlgorithm = jwk.alg !== undefined && algorithms.includes(jwk.alg);
-	if (jwk.alg !== undefined && !compatibleAlgorithm) {
-		log.warn('Unrecognized or incompatible JWK algorithm; omitting advisory algorithm metadata');
-	}
-	const key = createPublicKey({ key: publicJwk, format: 'jwk' });
-	if (jwk.kty === 'RSA' && (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
-		throw new Error('RSA keys must have at least 2048 bits');
-	}
-	return {
-		...publicJwk,
-		...(compatibleAlgorithm ? { alg: jwk.alg } : {}),
-		...(jwk.ext !== undefined ? { ext: jwk.ext } : {}),
-	};
 }
-
-/** iat and exp (required for JWT proofs) are added by the attestation signer. */
 
 /** Validation errors are safe to return without exposing submitted key material. */
 export class AttestationRequestValidationError extends Error {
@@ -130,7 +57,7 @@ const invalidJwks = {
 
 const invalidWalletKey = {
 	error: 'INVALID_JWK',
-	message: "'jwks' must contain exactly one valid supported public signing JWK",
+	message: "'jwks' must contain exactly one valid P-256 public signing JWK",
 };
 
 export function parseKeyAttestationRequest(body: unknown): { keys: JWK[]; nonce: string } {
@@ -156,7 +83,7 @@ export function parseKeyAttestationRequest(body: unknown): { keys: JWK[]; nonce:
 		log.warn({ err: validationError }, 'Invalid key attestation request');
 		throw new AttestationRequestValidationError({
 			error: 'INVALID_JWKS',
-			message: 'Every key must be a valid supported public signing JWK',
+			message: 'Every key must be a valid P-256 public signing JWK',
 		});
 	}
 }
