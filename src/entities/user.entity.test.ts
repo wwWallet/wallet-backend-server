@@ -3,6 +3,7 @@ import type { EntityManager } from 'typeorm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ transaction: vi.fn() }));
+vi.mock('../../config', () => ({ config: { appSecret: 'synthetic-status-test-secret' } }));
 vi.mock('../AppDataSource', () => ({
 	default: { getRepository: () => ({ manager: { transaction: mocks.transaction } }) },
 }));
