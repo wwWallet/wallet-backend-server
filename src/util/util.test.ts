@@ -12,7 +12,6 @@ import {
 	jsonParseTaggedBinary,
 	jsonStringifyTaggedBinary,
 	importPrivateKeyPem,
-	removeCertificateMarkers,
 } from '../../src/util/util';
 
 describe('tagged binary JSON', () => {
@@ -154,10 +153,6 @@ describe('small utility boundaries', () => {
 
 	it.each([null, undefined, false, 0, 'value', {}, { val: 1 }])('does not treat ordinary value %j as a Result', (value) => {
 		expect(isResult<unknown>(value)).toBe(false);
-	});
-
-	it('removes certificate delimiters and surrounding whitespace without altering its payload', () => {
-		expect(removeCertificateMarkers(' \n-----BEGIN CERTIFICATE-----\nYWJj\nZGVm\n-----END CERTIFICATE-----\n ')).toBe('YWJj\nZGVm');
 	});
 });
 

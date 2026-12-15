@@ -2,9 +2,10 @@ import { Router } from 'express';
 import { readFile } from 'fs/promises';
 import path from 'path';
 import { SignJWT } from 'jose';
-import { importPrivateKeyPem, removeCertificateMarkers } from '../util/util';
+import { importPrivateKeyPem } from '../util/util';
 import { config } from '../../config';
 import { logger } from '../logger';
+import { X509Certificate } from 'crypto';
 
 const log = logger.child({ module: 'WalletProvider' });
 
@@ -59,6 +60,7 @@ walletProviderRouter.post('/key-attestation/generate', async (req, res) => {
 			readFile(walletProviderCertificatePath, 'utf-8'),
 			readFile(caCertificatePath, 'utf-8'),
 		]);
+		walletProviderCertificate = new X509Certificate(walletProviderCertificate).raw.toString('base64');
 	} catch (err) {
 		const errorResponse = {
 			error: 'UNSUPPORTED',
@@ -82,7 +84,7 @@ walletProviderRouter.post('/key-attestation/generate', async (req, res) => {
 			.setProtectedHeader({
 				alg: 'ES256',
 				typ: 'key-attestation+jwt',
-				x5c: [removeCertificateMarkers(walletProviderCertificate)],
+				x5c: [walletProviderCertificate],
 			})
 			.setExpirationTime('15s')
 			.sign(privateKey);
