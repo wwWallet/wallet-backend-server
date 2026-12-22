@@ -8,10 +8,10 @@ import { logger } from '../logger';
 const log = logger.child({ module: 'WebauthnChallenge' });
 @Entity({ name: 'webauthn_challenge' })
 class WebauthnChallengeEntity {
-	@PrimaryColumn()
+	@PrimaryColumn(String)
 	id!: string;
 
-	@Column({ nullable: false })
+	@Column({ type: String, nullable: false })
 	type!: string;
 
 	/**
@@ -29,7 +29,7 @@ class WebauthnChallengeEntity {
 	})
 	userId!: UserId | null;
 
-	@Column({ nullable: false })
+	@Column({ type: 'blob', nullable: false })
 	challenge!: Buffer;
 
 	// Explicit default to workaround a bug in typeorm: https://github.com/typeorm/typeorm/issues/3076#issuecomment-703128687
