@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
-dotenv.config();
+dotenv.config({ quiet: true });
 
 // Empty values count as unset
 const env = (name: string): string | undefined => process.env[name] || undefined;

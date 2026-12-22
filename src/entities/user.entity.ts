@@ -75,7 +75,7 @@ class UserEntity {
 	 * We keep the table column for forward- and backwards compatibility between application and schema versions.
 	 * It still needs to be the primary ID in order for table relations to continue working.
 	 */
-	@Column({ primary: true, unique: true, nullable: false, update: false })
+	@Column({ type: Number, primary: true, unique: true, nullable: false, update: false })
 	@Generated('increment')
 	private id!: number;
 
@@ -102,7 +102,7 @@ class UserEntity {
 	@Column({ type: 'varchar', unique: false, nullable: true, default: () => 'NULL' })
 	displayName!: string | null;
 
-	@Column({ unique: true, nullable: false })
+	@Column({ type: String, unique: true, nullable: false })
 	did!: string;
 
 	// Explicit default to workaround a bug in typeorm: https://github.com/typeorm/typeorm/issues/3076#issuecomment-703128687
@@ -130,7 +130,7 @@ class UserEntity {
 	})
 	webauthnCredentials!: WebauthnCredentialEntity[];
 
-	@Column({ nullable: false, default: 0 })
+	@Column({ type: Number, nullable: false, default: 0 })
 	openidRefreshTokenMaxAgeInSeconds!: number;
 }
 
@@ -142,14 +142,14 @@ class WebauthnCredentialEntity {
 	@ManyToOne(() => UserEntity, (user) => user.webauthnCredentials, { nullable: false })
 	user?: UserEntity;
 
-	@Column({ nullable: false, update: false })
+	@Column({ type: 'blob', nullable: false, update: false })
 	credentialId!: Buffer;
 
 	/**
 	 * This was obsoleted by PR (TBD).
 	 * We keep the table column for forward- and backwards compatibility between application and schema versions.
 	 */
-	@Column({ name: 'userHandle', nullable: false, select: false, update: false })
+	@Column({ type: 'blob', name: 'userHandle', nullable: false, select: false, update: false })
 	_userHandle?: Buffer;
 
 	// Explicit default to workaround a bug in typeorm: https://github.com/typeorm/typeorm/issues/3076#issuecomment-703128687
@@ -162,22 +162,22 @@ class WebauthnCredentialEntity {
 	@Column({ type: 'datetime', nullable: false })
 	lastUseTime!: Date;
 
-	@Column({ nullable: false, update: false })
+	@Column({ type: 'blob', nullable: false, update: false })
 	publicKeyCose!: Buffer;
 
-	@Column({ nullable: false })
+	@Column({ type: Number, nullable: false })
 	signatureCount: number = 0;
 
 	@Column('simple-json', { nullable: false })
 	transports!: string[];
 
-	@Column({ nullable: false, update: false })
+	@Column({ type: 'blob', nullable: false, update: false })
 	attestationObject!: Buffer;
 
-	@Column({ nullable: false, update: false })
+	@Column({ type: 'blob', nullable: false, update: false })
 	create_clientDataJSON!: Buffer;
 
-	@Column({ nullable: false })
+	@Column({ type: Boolean, nullable: false })
 	prfCapable!: boolean;
 
 	getCredentialDescriptor() {
