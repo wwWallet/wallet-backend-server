@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { Err, Ok } from 'ts-results';
@@ -7,12 +7,58 @@ import {
 	decideVerifiableCredentialType,
 	generateCodeChallengeFromVerifier,
 	generateCodeVerifier,
+	getKeyAttestationCertificateChain,
 	isResult,
 	isValidUri,
 	jsonParseTaggedBinary,
 	jsonStringifyTaggedBinary,
 	importPrivateKeyPem,
 } from '../../src/util/util';
+
+describe('getKeyAttestationCertificateChain', () => {
+	const bundle = `-----BEGIN CERTIFICATE-----
+MIIBlTCCATugAwIBAgIUS76HEUnZnHqc5UJtadzN1yEW8NEwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXS2V5IEF0dGVzdGF0aW9uIFRlc3QgQ0EwHhcNMjYxMjIzMTUz
+NTQ5WhcNMzYxMjIwMTUzNTQ5WjAvMS0wKwYDVQQDDCRLZXkgQXR0ZXN0YXRpb24g
+VGVzdCBXYWxsZXQgUHJvdmlkZXIwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQy
+gA5b75SBVdmZ766jaSYwhl57rSrbpvnXFhRpc2QXuPLGCYK36TnXPEwqyBQVIgXi
+JfOS0nLdQH+8dQGelVaKo0IwQDAdBgNVHQ4EFgQUrfYSA9FIZQUMub3CbpdsaPCq
+C6owHwYDVR0jBBgwFoAUW2Ts52Pc/Is4CHYliHIm6mAHQDMwCgYIKoZIzj0EAwID
+SAAwRQIgPWWzLZ1RrWunUYpS0VHmPZBRfcT+OfDmkKDtbHf4njECIQCPQ5OnwwvL
+V+4GtEhriwyLDPAhWj1ortDGxRPcGt74aQ==
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIBmDCCAT+gAwIBAgIUPkjuoM7bFPuyxK6k7ksNTvSzrzMwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXS2V5IEF0dGVzdGF0aW9uIFRlc3QgQ0EwHhcNMjYxMjIzMTUz
+NTQ5WhcNMzYxMjIwMTUzNTQ5WjAiMSAwHgYDVQQDDBdLZXkgQXR0ZXN0YXRpb24g
+VGVzdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNmUwjwUr8Pk36UCeFQ4
+Kya23ueNaS23dx0SbblOqzM86FY0XJT2o3nMSvdpIPxduBJqvE2ZB7VcSEHeZLSN
+yfyjUzBRMB0GA1UdDgQWBBRbZOznY9z8izgIdiWIcibqYAdAMzAfBgNVHSMEGDAW
+gBRbZOznY9z8izgIdiWIcibqYAdAMzAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49
+BAMCA0cAMEQCIADyvmyoc9lYSzcBJJ8CaiGiKOdNG7aj96KsT3T9gfKPAiBdf90H
+flB8CakAwrx5mJmjOWd58kyiZW/9DrYamjLGfQ==
+-----END CERTIFICATE-----`;
+	const [leaf, issuer] = bundle.split(/\n(?=-----BEGIN CERTIFICATE-----)/);
+	const leafBase64 = new X509Certificate(leaf).raw.toString('base64');
+	const issuerBase64 = new X509Certificate(issuer).raw.toString('base64');
+
+	it('encodes each certificate in bundle order', () => {
+		expect(getKeyAttestationCertificateChain(bundle)).toEqual([leafBase64, issuerBase64]);
+	});
+
+	it('encodes a single PEM certificate', () => {
+		expect(getKeyAttestationCertificateChain(leaf)).toEqual([leafBase64]);
+	});
+
+	it('accepts a single base64 DER certificate', () => {
+		expect(getKeyAttestationCertificateChain(`  ${leafBase64}\n`)).toEqual([leafBase64]);
+	});
+
+	it('rejects a malformed certificate in a PEM bundle', () => {
+		const malformed = '-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----';
+		expect(() => getKeyAttestationCertificateChain(`${leaf}\n${malformed}`)).toThrow();
+	});
+});
 
 describe('tagged binary JSON', () => {
 	it.each([

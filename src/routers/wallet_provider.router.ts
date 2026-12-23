@@ -2,10 +2,9 @@ import { Router } from 'express';
 import { readFile } from 'fs/promises';
 import path from 'path';
 import { SignJWT } from 'jose';
-import { importPrivateKeyPem } from '../util/util';
+import { getKeyAttestationCertificateChain, importPrivateKeyPem } from '../util/util';
 import { config } from '../../config';
 import { logger } from '../logger';
-import { X509Certificate } from 'crypto';
 
 const log = logger.child({ module: 'WalletProvider' });
 
@@ -53,6 +52,7 @@ walletProviderRouter.post('/key-attestation/generate', async (req, res) => {
 
 	let pemPrivateKey: string;
 	let walletProviderCertificate: string;
+	let walletProviderCertificateChain: string[];
 
 	try {
 		[pemPrivateKey, walletProviderCertificate] = await Promise.all([
@@ -60,7 +60,7 @@ walletProviderRouter.post('/key-attestation/generate', async (req, res) => {
 			readFile(walletProviderCertificatePath, 'utf-8'),
 			readFile(caCertificatePath, 'utf-8'),
 		]);
-		walletProviderCertificate = new X509Certificate(walletProviderCertificate).raw.toString('base64');
+		walletProviderCertificateChain = getKeyAttestationCertificateChain(walletProviderCertificate);
 	} catch (err) {
 		const errorResponse = {
 			error: 'UNSUPPORTED',
@@ -84,7 +84,7 @@ walletProviderRouter.post('/key-attestation/generate', async (req, res) => {
 			.setProtectedHeader({
 				alg: 'ES256',
 				typ: 'key-attestation+jwt',
-				x5c: [walletProviderCertificate],
+				x5c: walletProviderCertificateChain,
 			})
 			.setExpirationTime('15s')
 			.sign(privateKey);
