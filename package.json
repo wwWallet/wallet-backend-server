@@ -61,7 +61,7 @@
     "eslint": "^10.13.0",
     "eslint-config-prettier": "^10.1.8",
     "globals": "^17.13.0",
-    "nodemon": "^2.0.19",
+    "nodemon": "^3",
     "pino-pretty": "^13.2.0",
     "prettier": "^3.8.0",
     "source-map-support": "^0.5.21",
