@@ -5,7 +5,9 @@ dotenv.config();
 // Empty values count as unset
 const env = (name: string): string | undefined => process.env[name] || undefined;
 
-const required = z.string({ required_error: 'is required' });
+const required = z.string({
+	error: (issue) => (issue.input === undefined ? 'is required' : undefined),
+});
 const port = required
 	.regex(/^\d+$/, 'must be a port number')
 	.transform(Number)
